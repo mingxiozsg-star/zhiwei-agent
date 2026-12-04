@@ -1,40 +1,26 @@
 ## 中文
 
-v1.9.2 修掉内置 Linux 启动不了，并把工作区交回给模型自己管。
+v1.9.3 只做了一件事：**让 AI 在调错工具时，知道自己在哪一步错了**。
 
-**内置 Linux 修好了**
+以前工具调用失败，AI 收到的是两句废话之一：「工具执行失败：xxx」，或者干脆什么都没拿到。它不知道是参数名写错了、路径空着、还是 JSON 少了个引号，只能拿同样的参数反复撞，撞到轮次上限为止。这轮加了一层参数契约，把所有「它本可以自己改对」的错，翻译成它看得懂的话。
 
-v1.9.1 里点「安装」后跑命令会直接报：
+### 更新要点
 
-```
-CANNOT LINK EXECUTABLE ".../libproot.so": library "libtalloc.so.2" not found
-```
+- **参数解析不再静默**。以前传入的 JSON 解析失败，会被悄悄换成一个空对象，AI 以为工具没反应；现在直接把原因还给它——「参数不是合法 JSON（未预期的结束），检查引号是否闭合、是否有多余逗号」。
+- **缺字段一次说全**。缺一个补一个再试一次，是最浪费轮次的循环。现在一次列出全部缺失字段。
+- **路径类工具前置拦截**。`read_file` / `write_file` / `append_file` / `make_dir` / `delete_path` / `file_info` 在真正读写之前就检查路径是否为空，并附上「相对路径按工作区解析，例如 notes/a.md」的示例。`move_path` / `copy_path` 分别校验 `from` 与 `to`，先报 `from` 的问题，不让你改两遍。
+- **高频工具同样有检查**。`shell` 的 `command`、`search` 的 `query`、`fetch` / `open_url` 的 `url` 空着都会当场说明。
+- **整数字段兼容字符串**。模型常把 `percent` 写成 `"50"`，以前直接掉进默认值，现在能识别，实在转不了才报错。
 
-原因是两套命名规则打架：proot 二进制里写的依赖名是 `libtalloc.so.2` 和 `libandroid-shmem.so`（Termux 的叫法），但 Android 只从 `nativeLibraryDir` 里加载 `lib*.so` 形态的文件，打进包里的名字只能是 `libtalloc.so` 和 `libandroidshmem.so`。名字对不上，动态链接器就找不到依赖。
+### 影响范围
 
-这次直接改二进制：把 `DT_NEEDED` 里的依赖名改成 APK 内的实际文件名，同步两个库的 `SONAME`，再清掉编译时残留的 `/data/data/com.termux/files/usr/lib` 搜索路径——留着它只会把查找方向带偏。现在 proot 的依赖在同一个目录里就能自洽解析。
+以上检查全部发生在执行之前。参数不合格就直接返回说明，不会白跑一次磁盘 IO，也不会真的删掉不该删的东西。
 
-**工作区真的能改了**
+工具行为、数量、权限范围均未变化；包名与签名证书不变，可直接覆盖安装。
 
-之前只有列目录、读文件、写文件三个工具。想建个空目录、删个文件、改个名，模型没有任何手段，只能干看着——这就是「建目录返回不了」。
+### 下载
 
-补齐六个工具：
-
-- `make_dir` 建目录，父级自动创建
-- `delete_path` 删除文件或目录，删完复查一次确认真的没了
-- `move_path` 移动 / 重命名
-- `copy_path` 复制，目录递归
-- `append_file` 追加，不覆盖原内容
-- `file_info` 查存在性、类型、大小、读写权限、修改时间
-
-同时把系统提示词升到 v6，新增【改自己】一节：明确告诉模型工作区是它的地盘，可以自己建目录、写脚本、攒笔记，不用每次先问。想加能力又没现成工具，就写进 `scripts/` 用 shell 跑。
-
-删除和移动做了路径校验，只能在工作区内动手，越界会被直接拦下，工作区根目录不允许删。
-
-**下载**
-
-- GitHub：https://github.com/mingxiozsg-star/zhiwei-agent/releases
-- 加速：https://ghfast.top/https://github.com/mingxiozsg-star/zhiwei-agent/releases
+https://github.com/mingxiozsg-star/zhiwei-agent/releases
 
 官方 QQ 群：1131325287
 
@@ -42,40 +28,26 @@ CANNOT LINK EXECUTABLE ".../libproot.so": library "libtalloc.so.2" not found
 
 ## English
 
-v1.9.2 fixes the bundled Linux failing to start, and hands the workspace back to the model.
+v1.9.3 does exactly one thing: **when the AI calls a tool wrong, it now knows which part was wrong.**
 
-**Bundled Linux now actually runs**
+Previously a failed tool call produced one of two useless messages — "tool failed: xxx", or nothing at all. The model could not tell whether the parameter name was wrong, the path was empty, or the JSON was missing a quote, so it retried the same arguments until it hit the turn limit. This release adds an argument contract layer that turns every self-correctable mistake into something the model can actually act on.
 
-In v1.9.1, running a command after installing failed outright:
+### What changed
 
-```
-CANNOT LINK EXECUTABLE ".../libproot.so": library "libtalloc.so.2" not found
-```
+- **Argument parsing is no longer silent.** Previously a malformed JSON payload was quietly replaced with an empty object, leaving the AI convinced the tool had done nothing. The reason is now returned verbatim: "arguments are not valid JSON (unexpected end) — check for unclosed quotes or trailing commas."
+- **Missing fields are reported all at once.** Filling one gap, retrying, then discovering the next one is the most expensive loop there is. All missing fields are listed in a single response.
+- **Path tools validate before touching disk.** `read_file`, `write_file`, `append_file`, `make_dir`, `delete_path` and `file_info` check for empty paths up front, with an example attached ("relative paths resolve inside the workspace, e.g. notes/a.md"). `move_path` and `copy_path` validate `from` and `to` separately, reporting `from` first so you never fix the same call twice.
+- **High-frequency tools are covered too.** An empty `command` for `shell`, `query` for `search`, or `url` for `fetch` / `open_url` is caught immediately.
+- **Integer fields accept numeric strings.** Models routinely send `"50"` instead of `50` for `percent`; that now parses correctly instead of silently falling back to the default.
 
-Two naming conventions were fighting each other: the proot binary asks for `libtalloc.so.2` and `libandroid-shmem.so` (the Termux names), but Android only loads `lib*.so` from `nativeLibraryDir`, so the files shipped as `libtalloc.so` and `libandroidshmem.so`. The names never matched, and the dynamic linker gave up.
+### Scope
 
-This release patches the binary itself: `DT_NEEDED` now points at the real in-APK filenames, both libraries' `SONAME`s were updated to match, and the leftover `/data/data/com.termux/files/usr/lib` search path was stripped — keeping it only misdirected resolution. proot's dependencies now resolve cleanly from a single directory.
+All checks run before execution. A bad call returns an explanation instead of performing disk IO or deleting something it should not have.
 
-**The workspace is writable at last**
+Tool behaviour, tool count and permission scope are unchanged. Package name and signing certificate are unchanged, so this installs over the previous version.
 
-There used to be exactly three file tools: list, read, write. Creating an empty directory, deleting a file, or renaming one was simply impossible — hence "making a directory goes nowhere".
+### Download
 
-Six new tools:
-
-- `make_dir` — create directories, parents included
-- `delete_path` — remove files or directories, then verify they're actually gone
-- `move_path` — move or rename
-- `copy_path` — copy, recursive for directories
-- `append_file` — append without clobbering existing content
-- `file_info` — existence, type, size, read/write permission, mtime
-
-The system prompt moves to v6 with a new "Editing yourself" section: the workspace is the model's own turf, and it can create directories, write scripts and keep notes without asking every time. When it needs a capability no tool provides, it writes one into `scripts/` and runs it through shell.
-
-Deletes and moves are path-checked and confined to the workspace; anything outside is refused, and the workspace root cannot be deleted.
-
-**Download**
-
-- GitHub: https://github.com/mingxiozsg-star/zhiwei-agent/releases
-- Mirror: https://ghfast.top/https://github.com/mingxiozsg-star/zhiwei-agent/releases
+https://github.com/mingxiozsg-star/zhiwei-agent/releases
 
 Official QQ group: 1131325287

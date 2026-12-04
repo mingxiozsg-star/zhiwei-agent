@@ -540,15 +540,36 @@ object ToolRegistry {
 
     suspend fun execute(env: AgentEnv, name: String, argsJson: String): ToolOutcome =
         withContext(Dispatchers.IO) {
-            val args = try {
-                if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
-            } catch (_: Exception) {
-                JSONObject()
+            // 参数坏掉不再静默退化成空对象：模型会以为工具没反应，只能拿同样参数反复撞。
+            // 这里把「JSON 解析不了」原样还给它，它才有机会改对。
+            val (parsed, parseCheck) = ToolArgs.parse(argsJson)
+            if (parseCheck is ToolArgs.Result.Bad) {
+                return@withContext ToolOutcome(parseCheck.message)
             }
+            val args = parsed ?: JSONObject()
             try {
                 val plugin = env.pluginList.firstOrNull { it.safeName() == name }
                 if (plugin != null) {
                     return@withContext ToolOutcome(PluginRunner.execute(env, plugin, argsJson))
+                }
+                // 参数过了 JSON 这一关，还得过语义这一关。
+                // 路径空缺、枚举写错这类问题在执行前就能判定，提前返回比跑完 IO 再报错更有用。
+                val argCheck = when (name) {
+                    TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_APPEND_FILE,
+                    TOOL_MAKE_DIR, TOOL_DELETE_PATH, TOOL_FILE_INFO ->
+                        ToolArgs.requirePath(args)
+                    TOOL_MOVE_PATH, TOOL_COPY_PATH -> {
+                        val fromCheck = ToolArgs.requirePath(args, "from")
+                        if (fromCheck is ToolArgs.Result.Bad) fromCheck
+                        else ToolArgs.requirePath(args, "to")
+                    }
+                    TOOL_SHELL -> ToolArgs.requireText(args, "command", "要执行的命令不能空着")
+                    TOOL_SEARCH -> ToolArgs.requireText(args, "query", "要搜什么")
+                    TOOL_FETCH, TOOL_OPEN_URL -> ToolArgs.requireText(args, "url", "要给完整链接")
+                    else -> ToolArgs.Result.Ok
+                }
+                if (argCheck is ToolArgs.Result.Bad) {
+                    return@withContext ToolOutcome(argCheck.message)
                 }
                 when (name) {
                     TOOL_TIME -> ToolOutcome(currentTime())
